@@ -22,6 +22,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "usb_update.h"
 
 /* USER CODE END Includes */
 
@@ -32,7 +33,9 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-
+#define USB_UPDATE_SELFTEST 1
+#define SELFTEST_REAL_BIN   1   /* 1 = real app .bin (firmware_sender.py)
+                                   0 = test pattern  (test_usb_update.py) */
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -51,7 +54,11 @@ UART_HandleTypeDef hlpuart1;
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_LPUART1_UART_Init(void);
+
 /* USER CODE BEGIN PFP */
+#if USB_UPDATE_SELFTEST
+static void selftest_step(void);
+#endif
 
 /* USER CODE END PFP */
 
@@ -79,6 +86,19 @@ int main(void)
 
   while (1)
   {
+    
+    // verify bootloader is running
+    static uint32_t last = 0;
+    if (HAL_GetTick() - last >= 250) {     /* blue LED toggles 4x/sec = bootloader alive */
+      last = HAL_GetTick();
+      HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
+    }
+
+    usb_update_poll();
+    #if USB_UPDATE_SELFTEST
+      selftest_step();
+    #endif
+
     /* TODO (Requirement 1, continued): Incoming USB bytes do not show up here
        automatically - they arrive in CDC_Receive_FS(), inside
        USB_DEVICE/App/usbd_cdc_if.c, which CubeMX already generated for you.
@@ -253,6 +273,51 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
+#if USB_UPDATE_SELFTEST
+static void selftest_step(void)
+{
+  static uint32_t pos;
+  static bool bad;
+  static uint8_t first8[8];
+  uint8_t tmp[64];
+
+  switch (usb_update_state()) {
+  case UPD_ERASE_REQUESTED:
+    pos = 0; bad = false;
+    HAL_Delay(2000);                        /* pretend to erase */
+    usb_update_erase_done(true);
+    break;
+
+  case UPD_RECEIVING: {
+    uint32_t n = usb_update_read(tmp, sizeof tmp);
+    for (uint32_t i = 0; i < n; i++, pos++) {
+#if SELFTEST_REAL_BIN
+      if (pos < 8) first8[pos] = tmp[i];    /* keep the vector table's first 2 words */
+#else
+      if (tmp[i] != (uint8_t)(pos * 31u + (pos >> 8))) bad = true;
+#endif
+    }
+    if (n) HAL_Delay(1);                    /* pretend to program */
+
+    if (usb_update_transfer_complete()) {
+#if SELFTEST_REAL_BIN
+      /* A real app .bin starts with its vector table (little-endian words):
+         word 0 = initial stack pointer  -> must be in SRAM
+         word 1 = Reset_Handler address  -> must be in the app region, Thumb bit set */
+      uint32_t sp  = first8[0] | first8[1] << 8 | first8[2] << 16 | (uint32_t)first8[3] << 24;
+      uint32_t rst = first8[4] | first8[5] << 8 | first8[6] << 16 | (uint32_t)first8[7] << 24;
+      bad = !(pos >= 8
+              && sp  >  0x20000000u && sp  <= 0x20050000u
+              && rst >= 0x08010000u && rst <  0x08100000u && (rst & 1u));
+#endif
+      usb_update_write_done(!bad);
+    }
+    break;
+  }
+  default: break;
+  }
+}
+#endif
 
 /* USER CODE END 4 */
 
