@@ -25,6 +25,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "usb_update.h"
+#include "flash_programming.h"
 
 /* USER CODE END Includes */
 
@@ -41,7 +42,7 @@
 #define B1_DEBOUNCE_MS      30U
 
 /* Feature 1 - temporary USB protocol self-test */
-#define USB_UPDATE_SELFTEST 1
+#define USB_UPDATE_SELFTEST 0   /* 0 = real flash programming (Feature 2) */
 #define SELFTEST_REAL_BIN   1   /* 1 = real app .bin (firmware_sender.py)
                                    0 = test pattern  (test_usb_update.py) */
 /* USER CODE END PD */
@@ -66,6 +67,8 @@ static void MX_LPUART1_UART_Init(void);
 /* USER CODE BEGIN PFP */
 #if USB_UPDATE_SELFTEST
 static void selftest_step(void);
+#else
+static void flash_update_step(void);
 #endif
 
 /* USER CODE END PFP */
@@ -192,6 +195,9 @@ int main(void)
 #if USB_UPDATE_SELFTEST
         /* Temporary protocol test; does not program actual flash. */
         selftest_step();
+#else
+        /* Feature 2: erase and program the application flash. */
+        flash_update_step();
 #endif
 
         /* Check whether B1 requests application launch. */
@@ -420,6 +426,47 @@ static void selftest_step(void)
                 usb_update_write_done(!bad);
             }
 
+            break;
+        }
+
+        default:
+            break;
+    }
+}
+#endif
+
+#if !USB_UPDATE_SELFTEST
+/*
+ * Feature 2: connects the USB receive module (Feature 1) to flash programming.
+ * Called every main-loop pass; follows the usage example in usb_update.h.
+ */
+static void flash_update_step(void)
+{
+    uint8_t buf[64];
+
+    switch (usb_update_state())
+    {
+        case UPD_ERASE_REQUESTED:
+            /* Size header received: erase the whole app region, then reply 'R' (or 'E') */
+            Flash_WriteBegin();
+            usb_update_erase_done(Flash_EraseApplication() == FLASH_PROG_OK);
+            break;
+
+        case UPD_RECEIVING:
+        {
+            /* Program whatever bytes have arrived since the last pass */
+            uint32_t n = usb_update_read(buf, sizeof(buf));
+            if ((n > 0U) && (Flash_WriteBytes(buf, n) != FLASH_PROG_OK))
+            {
+                usb_update_write_done(false);                   /* reply 'E' */
+                break;
+            }
+
+            /* Every byte read: program the leftover partial double word, then reply 'D' (or 'E') */
+            if (usb_update_transfer_complete())
+            {
+                usb_update_write_done(Flash_WriteFinish() == FLASH_PROG_OK);
+            }
             break;
         }
 
