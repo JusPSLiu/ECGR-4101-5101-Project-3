@@ -11,14 +11,14 @@ from pathlib import Path    # used to build the .bin file path no matter where t
 
 def find_bootloader_port():
     for p in serial.tools.list_ports.comports():
-        if p.vid == 0x0483 and p.pid == 0x5740:   # "STM32 Virtual ComPort"
+        if p.vid == 0x0483 and p.pid == 0x5740:
             return p.device
     return None
 
 PORT = find_bootloader_port() or "COM5"
 
-# Serial port 
-# PORT = "COM5"               # COM port the bootloader shows up as (check Device Manager -> Ports)
+# Serial port
+# Change COM5 if automatic detection does not find the board.
 BAUDRATE = 115200           # USB CDC ignores the baud rate, but pyserial still requires a value
 SERIAL_TIMEOUT = 1          # seconds a single read waits before giving up
 

@@ -80,6 +80,8 @@ uint32_t    usb_update_read(uint8_t *dst, uint32_t max); /* returns bytes copied
 bool        usb_update_transfer_complete(void);    /* every image byte has been read */
 void        usb_update_write_done(bool ok);        /* flash module: all bytes programmed */
 
+void        usb_update_tx_complete(void);
+
 bool        usb_update_reply_pending(void);        /* true until 'R'/'D'/'E' is handed to USB;
                                                       wait for false before jumping to the app */
 

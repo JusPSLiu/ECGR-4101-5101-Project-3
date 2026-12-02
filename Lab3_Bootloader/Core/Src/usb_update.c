@@ -65,6 +65,7 @@ static uint32_t s_hdr_tick;
 
 /* ------------------------------------------------------------ main only */
 static int16_t  s_reply = -1;                /* pending reply byte, -1 = none */
+static volatile bool s_tx_busy = false;
 static uint8_t  s_tx_byte;                   /* must outlive the USB transfer */
 
 /* ======================================================================= */
@@ -98,13 +99,24 @@ static void try_resume_rx(void)
 
 static void send_pending_reply(void)
 {
-    if (s_reply < 0 || hUsbDeviceFS.dev_state != USBD_STATE_CONFIGURED) return;
+    if (s_reply < 0 || hUsbDeviceFS.dev_state != USBD_STATE_CONFIGURED)
+    {
+        return;
+    }
 
     s_tx_byte = (uint8_t)s_reply;
+
     HAL_NVIC_DisableIRQ(OTG_FS_IRQn);
+
     uint8_t rc = CDC_Transmit_FS(&s_tx_byte, 1);
+
+    if (rc == USBD_OK)
+    {
+        s_reply = -1;
+        s_tx_busy = true;
+    }
+
     HAL_NVIC_EnableIRQ(OTG_FS_IRQn);
-    if (rc == USBD_OK) s_reply = -1;          /* else USBD_BUSY: retry next poll */
 }
 
 static void queue_reply(uint8_t c)
@@ -226,7 +238,16 @@ void usb_update_poll(void)
 
 upd_state_t usb_update_state(void)      { return s_state; }
 uint32_t    usb_update_image_size(void) { return s_image_size; }
-bool        usb_update_reply_pending(void) { return s_reply >= 0; }
+
+bool usb_update_reply_pending(void)
+{
+    return (s_reply >= 0) || s_tx_busy;
+}
+
+void usb_update_tx_complete(void)
+{
+    s_tx_busy = false;
+}
 
 void usb_update_erase_done(bool ok)
 {

@@ -19,6 +19,8 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 #include "usb_device.h"
+#include "app_handoff.h" 
+#include <stdbool.h>
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
@@ -33,6 +35,12 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+
+/* Feature 4 - B1 button configuration */
+#define B1_PRESSED_STATE    GPIO_PIN_SET
+#define B1_DEBOUNCE_MS      30U
+
+/* Feature 1 - temporary USB protocol self-test */
 #define USB_UPDATE_SELFTEST 1
 #define SELFTEST_REAL_BIN   1   /* 1 = real app .bin (firmware_sender.py)
                                    0 = test pattern  (test_usb_update.py) */
@@ -64,6 +72,95 @@ static void selftest_step(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+/*
+ * Checks B1 using polling and software debounce.
+ *
+ * A stable press is recognized once. The button must be
+ * released before another press can be recognized.
+ *
+ * This function must execute from the main loop (Thread mode),
+ * never from an interrupt callback.
+ */
+static void CheckB1ForApplicationLaunch(void)
+{
+    static GPIO_PinState previous_sample = GPIO_PIN_RESET;
+    static GPIO_PinState stable_state = GPIO_PIN_RESET;
+    static uint32_t last_change_time = 0U;
+    static bool initialized = false;
+    static bool button_armed = false;
+
+    GPIO_PinState current_sample;
+    uint32_t current_time;
+    upd_state_t update_state;
+
+    /*
+     * Do not launch the application while a firmware update
+     * is being prepared or received.
+     */
+    update_state = usb_update_state();
+
+    if ((update_state == UPD_ERASE_REQUESTED) ||
+    (update_state == UPD_RECEIVING) ||
+    usb_update_reply_pending())
+{
+    return;
+}
+
+    current_sample = HAL_GPIO_ReadPin(B1_GPIO_Port, B1_Pin);
+    current_time = HAL_GetTick();
+
+    /* Initialize the debounce state on the first call. */
+    if (!initialized)
+    {
+        previous_sample = current_sample;
+        stable_state = current_sample;
+        last_change_time = current_time;
+
+        /* Require a release before accepting the first press. */
+        button_armed = (current_sample != B1_PRESSED_STATE);
+
+        initialized = true;
+        return;
+    }
+
+    /* Record a possible button-state change. */
+    if (current_sample != previous_sample)
+    {
+        previous_sample = current_sample;
+        last_change_time = current_time;
+    }
+
+    /* Ignore transitions that have not remained stable long enough. */
+    if ((current_time - last_change_time) < B1_DEBOUNCE_MS)
+    {
+        return;
+    }
+
+    /* Process only a newly stabilized state. */
+    if (stable_state != previous_sample)
+    {
+        stable_state = previous_sample;
+
+        if (stable_state != B1_PRESSED_STATE)
+        {
+            /* Button released: re-arm for the next press. */
+            button_armed = true;
+        }
+        else if (button_armed)
+        {
+            /* Button pressed: accept this press only once. */
+            button_armed = false;
+
+            if (IsApplicationValid())
+            {
+                if (Bootloader_USB_DeInit() == USBD_OK)
+                {
+                    (void)JumpToApplication();
+                }
+            }
+        }
+    }
+}
 
 /* USER CODE END 0 */
 
@@ -73,52 +170,33 @@ static void selftest_step(void);
   */
 int main(void)
 {
-  HAL_Init();
-  SystemClock_Config();
-  MX_GPIO_Init();
-  MX_USB_DEVICE_Init();   /* Starts USB enumeration - your laptop will show a new
-                              virtual COM port once this call returns. */
+    HAL_Init();
+    SystemClock_Config();
+    MX_GPIO_Init();
+    MX_USB_DEVICE_Init();
 
-  /* TODO (Requirement 1): Decide here how the bootloader knows a new firmware
-     image is about to arrive, versus just sitting idle until the user button
-     is pressed (Requirement 4). A timeout window measured from this point,
-     or a flag left behind by the application, are both reasonable options. */
+    while (1)
+    {
+        /* Heartbeat: indicate that the bootloader is running. */
+        static uint32_t last = 0U;
 
-  while (1)
-  {
-    
-    // verify bootloader is running
-    static uint32_t last = 0;
-    if (HAL_GetTick() - last >= 250) {     /* blue LED toggles 4x/sec = bootloader alive */
-      last = HAL_GetTick();
-      HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
+        if (HAL_GetTick() - last >= 250U)
+        {
+            last = HAL_GetTick();
+            HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
+        }
+
+        /* Process incoming USB firmware-update data. */
+        usb_update_poll();
+
+#if USB_UPDATE_SELFTEST
+        /* Temporary protocol test; does not program actual flash. */
+        selftest_step();
+#endif
+
+        /* Check whether B1 requests application launch. */
+        CheckB1ForApplicationLaunch();
     }
-
-    usb_update_poll();
-    #if USB_UPDATE_SELFTEST
-      selftest_step();
-    #endif
-
-    /* TODO (Requirement 1, continued): Incoming USB bytes do not show up here
-       automatically - they arrive in CDC_Receive_FS(), inside
-       USB_DEVICE/App/usbd_cdc_if.c, which CubeMX already generated for you.
-       You will need a way to get bytes from that callback into this loop
-       (for example, a shared buffer and a flag), or do your flash
-       programming directly from within that callback instead. Either way,
-       figure out how you'll recognize when the full image has arrived. */
-
-    /* TODO (Requirement 2): Once you have erased the application's flash
-       region and accumulated a full aligned double word of incoming bytes,
-       unlock the flash controller and program that double word starting at
-       0x08010000. Repeat until the entire image has been written, then lock
-       the flash controller again. */
-
-    /* TODO (Requirement 4): Check whether the User button (B1_Pin on GPIOC)
-       is pressed. If it is, relocate the vector table with SCB->VTOR, reset
-       the stack pointer using the application's initial MSP value, and
-       branch to the application's reset handler at 0x08010000 - this does
-       not require a completed firmware transfer first. */
-  }
 }
 
 /**
@@ -241,11 +319,12 @@ static void MX_GPIO_Init(void)
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOG, USB_PowerSwitchOn_Pin|SMPS_V1_Pin|SMPS_EN_Pin|SMPS_SW_Pin, GPIO_PIN_RESET);
 
-  /*Configure GPIO pin : B1_Pin */
-  GPIO_InitStruct.Pin = B1_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  HAL_GPIO_Init(B1_GPIO_Port, &GPIO_InitStruct);
+
+/* Configure B1 as an input for software polling */
+GPIO_InitStruct.Pin = B1_Pin;
+GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+GPIO_InitStruct.Pull = GPIO_NOPULL;
+HAL_GPIO_Init(B1_GPIO_Port, &GPIO_InitStruct);
 
   /*Configure GPIO pins : LD3_Pin LD2_Pin */
   GPIO_InitStruct.Pin = LD3_Pin|LD2_Pin;
@@ -276,46 +355,77 @@ static void MX_GPIO_Init(void)
 #if USB_UPDATE_SELFTEST
 static void selftest_step(void)
 {
-  static uint32_t pos;
-  static bool bad;
-  static uint8_t first8[8];
-  uint8_t tmp[64];
+    static uint32_t pos;
+    static bool bad;
+    static uint8_t first8[8];
 
-  switch (usb_update_state()) {
-  case UPD_ERASE_REQUESTED:
-    pos = 0; bad = false;
-    HAL_Delay(2000);                        /* pretend to erase */
-    usb_update_erase_done(true);
-    break;
+    uint8_t tmp[64];
 
-  case UPD_RECEIVING: {
-    uint32_t n = usb_update_read(tmp, sizeof tmp);
-    for (uint32_t i = 0; i < n; i++, pos++) {
+    switch (usb_update_state())
+    {
+        case UPD_ERASE_REQUESTED:
+            pos = 0U;
+            bad = false;
+
+            HAL_Delay(2000); /* Pretend to erase flash. */
+            usb_update_erase_done(true);
+            break;
+
+        case UPD_RECEIVING:
+        {
+            uint32_t n = usb_update_read(tmp, sizeof(tmp));
+
+            for (uint32_t i = 0U; i < n; i++, pos++)
+            {
 #if SELFTEST_REAL_BIN
-      if (pos < 8) first8[pos] = tmp[i];    /* keep the vector table's first 2 words */
+                if (pos < 8U)
+                {
+                    first8[pos] = tmp[i];
+                }
 #else
-      if (tmp[i] != (uint8_t)(pos * 31u + (pos >> 8))) bad = true;
+                if (tmp[i] != (uint8_t)(pos * 31U + (pos >> 8)))
+                {
+                    bad = true;
+                }
 #endif
-    }
-    if (n) HAL_Delay(1);                    /* pretend to program */
+            }
 
-    if (usb_update_transfer_complete()) {
+            if (n > 0U)
+            {
+                HAL_Delay(1); /* Pretend to program flash. */
+            }
+
+            if (usb_update_transfer_complete())
+            {
 #if SELFTEST_REAL_BIN
-      /* A real app .bin starts with its vector table (little-endian words):
-         word 0 = initial stack pointer  -> must be in SRAM
-         word 1 = Reset_Handler address  -> must be in the app region, Thumb bit set */
-      uint32_t sp  = first8[0] | first8[1] << 8 | first8[2] << 16 | (uint32_t)first8[3] << 24;
-      uint32_t rst = first8[4] | first8[5] << 8 | first8[6] << 16 | (uint32_t)first8[7] << 24;
-      bad = !(pos >= 8
-              && sp  >  0x20000000u && sp  <= 0x20050000u
-              && rst >= 0x08010000u && rst <  0x08100000u && (rst & 1u));
+                /* Validate the first two vector-table words. */
+                uint32_t sp = first8[0]
+                            | ((uint32_t)first8[1] << 8)
+                            | ((uint32_t)first8[2] << 16)
+                            | ((uint32_t)first8[3] << 24);
+
+                uint32_t rst = first8[4]
+                             | ((uint32_t)first8[5] << 8)
+                             | ((uint32_t)first8[6] << 16)
+                             | ((uint32_t)first8[7] << 24);
+
+                bad = !(pos >= 8U
+                        && sp > 0x20000000U
+                        && sp <= 0x20050000U
+                        && rst >= 0x08010000U
+                        && rst < 0x08100000U
+                        && (rst & 1U));
 #endif
-      usb_update_write_done(!bad);
+
+                usb_update_write_done(!bad);
+            }
+
+            break;
+        }
+
+        default:
+            break;
     }
-    break;
-  }
-  default: break;
-  }
 }
 #endif
 

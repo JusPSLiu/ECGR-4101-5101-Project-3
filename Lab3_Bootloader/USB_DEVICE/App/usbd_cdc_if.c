@@ -23,6 +23,7 @@
 
 /* USER CODE BEGIN INCLUDE */
 #include "usb_update.h"
+
 /* USER CODE END INCLUDE */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -311,6 +312,9 @@ static int8_t CDC_TransmitCplt_FS(uint8_t *Buf, uint32_t *Len, uint8_t epnum)
   UNUSED(Buf);
   UNUSED(Len);
   UNUSED(epnum);
+
+  usb_update_tx_complete();
+
   // USBD_CDC_ReceivePacket(&hUsbDeviceFS);   /* echo finished - ready for the next packet */
   /* USER CODE END 13 */
   return result;

@@ -82,6 +82,8 @@ void MX_USB_DEVICE_Init(void);
  */
 /* USER CODE BEGIN FD */
 
+USBD_StatusTypeDef Bootloader_USB_DeInit(void);
+
 /* USER CODE END FD */
 /**
   * @}

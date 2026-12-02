@@ -90,6 +90,15 @@ void MX_USB_DEVICE_Init(void)
   /* USER CODE END USB_DEVICE_Init_PostTreatment */
 }
 
+/*
+ * Deinitialize USB before transferring execution to the application.
+ * Call only from Thread mode after confirming no firmware update is active.
+ */
+USBD_StatusTypeDef Bootloader_USB_DeInit(void)
+{
+    return USBD_DeInit(&hUsbDeviceFS);
+}
+
 /**
   * @}
   */
