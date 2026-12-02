@@ -11,3 +11,5 @@ Lab3_Bootloader/Core/Inc/main.h
 
 
 python/firmware_sender.py
+
+*.DS_Store
