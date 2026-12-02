@@ -22,6 +22,7 @@
 #include "usbd_cdc_if.h"
 
 /* USER CODE BEGIN INCLUDE */
+#include "usb_update.h"
 
 /* USER CODE END INCLUDE */
 
@@ -262,7 +263,7 @@ static int8_t CDC_Receive_FS(uint8_t* Buf, uint32_t *Len)
 {
   /* USER CODE BEGIN 6 */
   USBD_CDC_SetRxBuffer(&hUsbDeviceFS, &Buf[0]);
-  USBD_CDC_ReceivePacket(&hUsbDeviceFS);
+  usb_update_on_rx(Buf, *Len);   /* copies the bytes and re-arms only when there's room */
   return (USBD_OK);
   /* USER CODE END 6 */
 }
@@ -311,6 +312,10 @@ static int8_t CDC_TransmitCplt_FS(uint8_t *Buf, uint32_t *Len, uint8_t epnum)
   UNUSED(Buf);
   UNUSED(Len);
   UNUSED(epnum);
+
+  usb_update_tx_complete();
+
+  // USBD_CDC_ReceivePacket(&hUsbDeviceFS);   /* echo finished - ready for the next packet */
   /* USER CODE END 13 */
   return result;
 }

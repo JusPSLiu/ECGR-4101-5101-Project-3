@@ -24,6 +24,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "usb_update.h"
 
 /* USER CODE END Includes */
 
@@ -39,6 +40,10 @@
 #define B1_PRESSED_STATE    GPIO_PIN_SET
 #define B1_DEBOUNCE_MS      30U
 
+/* Feature 1 - temporary USB protocol self-test */
+#define USB_UPDATE_SELFTEST 1
+#define SELFTEST_REAL_BIN   1   /* 1 = real app .bin (firmware_sender.py)
+                                   0 = test pattern  (test_usb_update.py) */
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -57,13 +62,16 @@ UART_HandleTypeDef hlpuart1;
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_LPUART1_UART_Init(void);
+
 /* USER CODE BEGIN PFP */
+#if USB_UPDATE_SELFTEST
+static void selftest_step(void);
+#endif
 
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-
 /*
  * Checks B1 using polling and software debounce.
  *
@@ -83,6 +91,20 @@ static void CheckB1ForApplicationLaunch(void)
 
     GPIO_PinState current_sample;
     uint32_t current_time;
+    upd_state_t update_state;
+
+    /*
+     * Do not launch the application while a firmware update
+     * is being prepared or received.
+     */
+    update_state = usb_update_state();
+
+    if ((update_state == UPD_ERASE_REQUESTED) ||
+    (update_state == UPD_RECEIVING) ||
+    usb_update_reply_pending())
+{
+    return;
+}
 
     current_sample = HAL_GPIO_ReadPin(B1_GPIO_Port, B1_Pin);
     current_time = HAL_GetTick();
@@ -129,22 +151,13 @@ static void CheckB1ForApplicationLaunch(void)
             /* Button pressed: accept this press only once. */
             button_armed = false;
 
-            /*
-             * Application vector validation happens inside
-             * JumpToApplication().
-             *
-             * Do not invoke the jump until the USB cleanup
-             * and interrupt-mask issues are resolved.
-             */
-             
             if (IsApplicationValid())
-          {
-    
-            if (Bootloader_USB_DeInit() == USBD_OK)
-             {
-                (void)JumpToApplication();
-             }
-          }
+            {
+                if (Bootloader_USB_DeInit() == USBD_OK)
+                {
+                    (void)JumpToApplication();
+                }
+            }
         }
     }
 }
@@ -157,35 +170,33 @@ static void CheckB1ForApplicationLaunch(void)
   */
 int main(void)
 {
-  HAL_Init();
-  SystemClock_Config();
-  MX_GPIO_Init();
-  MX_USB_DEVICE_Init();   /* Starts USB enumeration - your laptop will show a new
-                              virtual COM port once this call returns. */
+    HAL_Init();
+    SystemClock_Config();
+    MX_GPIO_Init();
+    MX_USB_DEVICE_Init();
 
-  /* TODO (Requirement 1): Decide here how the bootloader knows a new firmware
-     image is about to arrive, versus just sitting idle until the user button
-     is pressed (Requirement 4). A timeout window measured from this point,
-     or a flag left behind by the application, are both reasonable options. */
+    while (1)
+    {
+        /* Heartbeat: indicate that the bootloader is running. */
+        static uint32_t last = 0U;
 
-  while (1)
-  {
-    /*
-     * Requirement 1:
-     * USB update processing will be integrated here.
-     */
+        if (HAL_GetTick() - last >= 250U)
+        {
+            last = HAL_GetTick();
+            HAL_GPIO_TogglePin(LD2_GPIO_Port, LD2_Pin);
+        }
 
-    /*
-     * Requirement 2:
-     * Flash programming will be integrated here.
-     */
+        /* Process incoming USB firmware-update data. */
+        usb_update_poll();
 
-    /*
-     * Requirement 4:
-     * Check whether B1 requests application launch.
-     */
-    CheckB1ForApplicationLaunch();
-}
+#if USB_UPDATE_SELFTEST
+        /* Temporary protocol test; does not program actual flash. */
+        selftest_step();
+#endif
+
+        /* Check whether B1 requests application launch. */
+        CheckB1ForApplicationLaunch();
+    }
 }
 
 /**
@@ -341,6 +352,82 @@ HAL_GPIO_Init(B1_GPIO_Port, &GPIO_InitStruct);
 }
 
 /* USER CODE BEGIN 4 */
+#if USB_UPDATE_SELFTEST
+static void selftest_step(void)
+{
+    static uint32_t pos;
+    static bool bad;
+    static uint8_t first8[8];
+
+    uint8_t tmp[64];
+
+    switch (usb_update_state())
+    {
+        case UPD_ERASE_REQUESTED:
+            pos = 0U;
+            bad = false;
+
+            HAL_Delay(2000); /* Pretend to erase flash. */
+            usb_update_erase_done(true);
+            break;
+
+        case UPD_RECEIVING:
+        {
+            uint32_t n = usb_update_read(tmp, sizeof(tmp));
+
+            for (uint32_t i = 0U; i < n; i++, pos++)
+            {
+#if SELFTEST_REAL_BIN
+                if (pos < 8U)
+                {
+                    first8[pos] = tmp[i];
+                }
+#else
+                if (tmp[i] != (uint8_t)(pos * 31U + (pos >> 8)))
+                {
+                    bad = true;
+                }
+#endif
+            }
+
+            if (n > 0U)
+            {
+                HAL_Delay(1); /* Pretend to program flash. */
+            }
+
+            if (usb_update_transfer_complete())
+            {
+#if SELFTEST_REAL_BIN
+                /* Validate the first two vector-table words. */
+                uint32_t sp = first8[0]
+                            | ((uint32_t)first8[1] << 8)
+                            | ((uint32_t)first8[2] << 16)
+                            | ((uint32_t)first8[3] << 24);
+
+                uint32_t rst = first8[4]
+                             | ((uint32_t)first8[5] << 8)
+                             | ((uint32_t)first8[6] << 16)
+                             | ((uint32_t)first8[7] << 24);
+
+                bad = !(pos >= 8U
+                        && sp > 0x20000000U
+                        && sp <= 0x20050000U
+                        && rst >= 0x08010000U
+                        && rst < 0x08100000U
+                        && (rst & 1U));
+#endif
+
+                usb_update_write_done(!bad);
+            }
+
+            break;
+        }
+
+        default:
+            break;
+    }
+}
+#endif
 
 /* USER CODE END 4 */
 

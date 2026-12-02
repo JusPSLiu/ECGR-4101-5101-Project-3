@@ -9,9 +9,16 @@ from pathlib import Path    # used to build the .bin file path no matter where t
 # Every value you might need to change lives here - so nothing else in the
 # script has to be edited if the port, file location, or protocol changes
 
+def find_bootloader_port():
+    for p in serial.tools.list_ports.comports():
+        if p.vid == 0x0483 and p.pid == 0x5740:
+            return p.device
+    return None
 
-# Serial port 
-PORT = "COM5"               # COM port the bootloader shows up as (check Device Manager -> Ports)
+PORT = find_bootloader_port() or "COM5"
+
+# Serial port
+# Change COM5 if automatic detection does not find the board.
 BAUDRATE = 115200           # USB CDC ignores the baud rate, but pyserial still requires a value
 SERIAL_TIMEOUT = 1          # seconds a single read waits before giving up
 
@@ -30,7 +37,7 @@ CHUNK_DELAY = 0.01          # seconds to pause between chunks so the bootloader 
 # If Feature 1 changes the protocol - only these lines should need updating
 SEND_SIZE_FIRST = True      # send the file size as 4 bytes (little-endian uint32) before the data
 READY_BYTE = b'R'           # byte the bootloader sends after it finishes erasing flash
-READY_TIMEOUT = 15          # seconds to wait for READY_BYTE (erasing the app region takes a few seconds)
+READY_TIMEOUT = 30          # seconds to wait for READY_BYTE (erasing the app region takes a few seconds)
 DONE_BYTE = b'D'            # optional: byte the bootloader sends when writing finished successfully
 ERROR_BYTE = b'E'           # optional: byte the bootloader sends if something failed
 DONE_TIMEOUT = 10           # seconds to wait for DONE_BYTE / ERROR_BYTE after the last chunk
@@ -117,6 +124,7 @@ if DRY_RUN:
 else:
     try:
         ser = serial.Serial(port=PORT, baudrate=BAUDRATE, timeout=SERIAL_TIMEOUT, write_timeout=WRITE_TIMEOUT)  # open the port using the values from the settings block
+        ser.reset_input_buffer()
     except serial.SerialException as e:
         # The port doesn't exist or is in use; print a clear message instead of a long traceback
         print(f"Could not open {PORT}. Is the board plugged into the USB OTG FS port and running the bootloader?")
