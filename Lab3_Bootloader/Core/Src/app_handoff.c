@@ -31,6 +31,18 @@ static bool IsValidResetHandler(uint32_t reset_handler)
          (reset_address < APPLICATION_FLASH_END_ADDRESS);
 }
 
+bool IsApplicationValid(void)
+{
+    const volatile uint32_t * const application_vectors =
+        (const volatile uint32_t *)APPLICATION_FLASH_ADDRESS;
+
+    const uint32_t application_stack_pointer = application_vectors[0];
+    const uint32_t application_reset_handler = application_vectors[1];
+
+    return IsValidStackPointer(application_stack_pointer) &&
+           IsValidResetHandler(application_reset_handler);
+}
+
 static __attribute__((naked, noreturn)) void BranchToApplication(uint32_t, uint32_t)
 {
   __asm volatile (
@@ -38,6 +50,7 @@ static __attribute__((naked, noreturn)) void BranchToApplication(uint32_t, uint3
     "msr control, r2   \n" 
     "isb               \n"
     "msr msp, r0       \n" 
+    "cpsie i           \n" /* added to restore interrupts */
     "bx r1             \n" 
   );
 }
@@ -53,15 +66,14 @@ bool JumpToApplication(void)
       (SCnSCB->ICTR & SCnSCB_ICTR_INTLINESNUM_Msk) + 1U;
 
   if (__get_IPSR() != 0U)
-  {
+{
     return false;
-  }
+}
 
-  if (!IsValidStackPointer(application_stack_pointer) ||
-      !IsValidResetHandler(application_reset_handler))
-  {
+if (!IsApplicationValid())
+{
     return false;
-  }
+}
 
   __disable_irq();
 

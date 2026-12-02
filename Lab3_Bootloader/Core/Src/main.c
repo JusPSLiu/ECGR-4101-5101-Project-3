@@ -19,6 +19,8 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 #include "usb_device.h"
+#include "app_handoff.h" 
+#include <stdbool.h>
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
@@ -32,6 +34,10 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+
+/* Feature 4 - B1 button configuration */
+#define B1_PRESSED_STATE    GPIO_PIN_SET
+#define B1_DEBOUNCE_MS      30U
 
 /* USER CODE END PD */
 
@@ -58,6 +64,91 @@ static void MX_LPUART1_UART_Init(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
+/*
+ * Checks B1 using polling and software debounce.
+ *
+ * A stable press is recognized once. The button must be
+ * released before another press can be recognized.
+ *
+ * This function must execute from the main loop (Thread mode),
+ * never from an interrupt callback.
+ */
+static void CheckB1ForApplicationLaunch(void)
+{
+    static GPIO_PinState previous_sample = GPIO_PIN_RESET;
+    static GPIO_PinState stable_state = GPIO_PIN_RESET;
+    static uint32_t last_change_time = 0U;
+    static bool initialized = false;
+    static bool button_armed = false;
+
+    GPIO_PinState current_sample;
+    uint32_t current_time;
+
+    current_sample = HAL_GPIO_ReadPin(B1_GPIO_Port, B1_Pin);
+    current_time = HAL_GetTick();
+
+    /* Initialize the debounce state on the first call. */
+    if (!initialized)
+    {
+        previous_sample = current_sample;
+        stable_state = current_sample;
+        last_change_time = current_time;
+
+        /* Require a release before accepting the first press. */
+        button_armed = (current_sample != B1_PRESSED_STATE);
+
+        initialized = true;
+        return;
+    }
+
+    /* Record a possible button-state change. */
+    if (current_sample != previous_sample)
+    {
+        previous_sample = current_sample;
+        last_change_time = current_time;
+    }
+
+    /* Ignore transitions that have not remained stable long enough. */
+    if ((current_time - last_change_time) < B1_DEBOUNCE_MS)
+    {
+        return;
+    }
+
+    /* Process only a newly stabilized state. */
+    if (stable_state != previous_sample)
+    {
+        stable_state = previous_sample;
+
+        if (stable_state != B1_PRESSED_STATE)
+        {
+            /* Button released: re-arm for the next press. */
+            button_armed = true;
+        }
+        else if (button_armed)
+        {
+            /* Button pressed: accept this press only once. */
+            button_armed = false;
+
+            /*
+             * Application vector validation happens inside
+             * JumpToApplication().
+             *
+             * Do not invoke the jump until the USB cleanup
+             * and interrupt-mask issues are resolved.
+             */
+             
+            if (IsApplicationValid())
+          {
+    
+            if (Bootloader_USB_DeInit() == USBD_OK)
+             {
+                (void)JumpToApplication();
+             }
+          }
+        }
+    }
+}
+
 /* USER CODE END 0 */
 
 /**
@@ -79,26 +170,22 @@ int main(void)
 
   while (1)
   {
-    /* TODO (Requirement 1, continued): Incoming USB bytes do not show up here
-       automatically - they arrive in CDC_Receive_FS(), inside
-       USB_DEVICE/App/usbd_cdc_if.c, which CubeMX already generated for you.
-       You will need a way to get bytes from that callback into this loop
-       (for example, a shared buffer and a flag), or do your flash
-       programming directly from within that callback instead. Either way,
-       figure out how you'll recognize when the full image has arrived. */
+    /*
+     * Requirement 1:
+     * USB update processing will be integrated here.
+     */
 
-    /* TODO (Requirement 2): Once you have erased the application's flash
-       region and accumulated a full aligned double word of incoming bytes,
-       unlock the flash controller and program that double word starting at
-       0x08010000. Repeat until the entire image has been written, then lock
-       the flash controller again. */
+    /*
+     * Requirement 2:
+     * Flash programming will be integrated here.
+     */
 
-    /* TODO (Requirement 4): Check whether the User button (B1_Pin on GPIOC)
-       is pressed. If it is, relocate the vector table with SCB->VTOR, reset
-       the stack pointer using the application's initial MSP value, and
-       branch to the application's reset handler at 0x08010000 - this does
-       not require a completed firmware transfer first. */
-  }
+    /*
+     * Requirement 4:
+     * Check whether B1 requests application launch.
+     */
+    CheckB1ForApplicationLaunch();
+}
 }
 
 /**
@@ -221,11 +308,12 @@ static void MX_GPIO_Init(void)
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOG, USB_PowerSwitchOn_Pin|SMPS_V1_Pin|SMPS_EN_Pin|SMPS_SW_Pin, GPIO_PIN_RESET);
 
-  /*Configure GPIO pin : B1_Pin */
-  GPIO_InitStruct.Pin = B1_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  HAL_GPIO_Init(B1_GPIO_Port, &GPIO_InitStruct);
+
+/* Configure B1 as an input for software polling */
+GPIO_InitStruct.Pin = B1_Pin;
+GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+GPIO_InitStruct.Pull = GPIO_NOPULL;
+HAL_GPIO_Init(B1_GPIO_Port, &GPIO_InitStruct);
 
   /*Configure GPIO pins : LD3_Pin LD2_Pin */
   GPIO_InitStruct.Pin = LD3_Pin|LD2_Pin;

@@ -6,6 +6,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+bool IsApplicationValid(void);
 
 bool JumpToApplication(void);
 
