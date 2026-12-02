@@ -1,10 +1,8 @@
 
 
-#ifndef flash_programming
-#define flash_programming
 
+//#include "stm32l4xx_hal_flash.h"
 
-#include "stm32l4xx_hal_flash.h"
 #include "usb_device.h"
 #include "flash_programming.h"
 
@@ -106,5 +104,3 @@ int EraseAndWriteFlashData(uint32_t start_addr, uint32_t end_addr, uint16_t new_
 }
 
 
-
-#endif
