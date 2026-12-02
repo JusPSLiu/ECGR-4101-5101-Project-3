@@ -32,7 +32,7 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-
+#define PROGRAM_FLASH_ADDR 0x8010000
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
